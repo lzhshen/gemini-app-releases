@@ -348,13 +348,13 @@ resolve_latest_tag() {
 }
 
 download_release_asset() {
-  tag="$1"
-  asset_name="$2"
-  dest_path="$3"
+  dl_tag="$1"
+  dl_asset_name="$2"
+  dl_dest_path="$3"
 
-  public_url="https://github.com/${REPO}/releases/download/${tag}/${asset_name}"
+  public_url="https://github.com/${REPO}/releases/download/${dl_tag}/${dl_asset_name}"
   if [ -z "$GH_AUTH_TOKEN" ]; then
-    if curl -fsSL "$public_url" -o "$dest_path" 2>/dev/null; then
+    if curl -fsSL "$public_url" -o "$dl_dest_path" 2>/dev/null; then
       return 0
     fi
   fi
@@ -362,16 +362,16 @@ download_release_asset() {
   # 私有仓库或带 Token：走 GitHub Release Asset API
   if [ -n "$GH_AUTH_TOKEN" ]; then
     rel_json=$(curl -fsSL -H "Authorization: Bearer ${GH_AUTH_TOKEN}" -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/${REPO}/releases/tags/${tag}" 2>/dev/null || true)
+      "https://api.github.com/repos/${REPO}/releases/tags/${dl_tag}" 2>/dev/null || true)
     if [ -n "$rel_json" ]; then
       asset_api=$("$NODE_BIN" -e '
         const rel = JSON.parse(process.argv[1]);
         const name = process.argv[2];
         const a = (rel.assets || []).find((x) => x.name === name);
         console.log(a ? a.url : "");
-      ' "$rel_json" "$asset_name")
+      ' "$rel_json" "$dl_asset_name")
       if [ -n "$asset_api" ]; then
-        if curl -fsSL -H "Authorization: Bearer ${GH_AUTH_TOKEN}" -H "Accept: application/octet-stream" "$asset_api" -o "$dest_path"; then
+        if curl -fsSL -H "Authorization: Bearer ${GH_AUTH_TOKEN}" -H "Accept: application/octet-stream" "$asset_api" -o "$dl_dest_path"; then
           return 0
         fi
       fi
@@ -380,8 +380,8 @@ download_release_asset() {
 
   # 自动回退到本机已登录的 gh CLI
   if has_gh_auth; then
-    rm -f "$dest_path"
-    if gh release download "$tag" -R "$REPO" -p "$asset_name" -O "$dest_path" >/dev/null 2>&1; then
+    rm -f "$dl_dest_path"
+    if gh release download "$dl_tag" -R "$REPO" -p "$dl_asset_name" -O "$dl_dest_path" >/dev/null 2>&1; then
       return 0
     fi
   fi
