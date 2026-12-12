@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "minNodeVersion": "22.19.0",
+  "geminiApp": {
+    "darwin-arm64": {
+      "version": "1.153.4.1690",
+      "bundleId": "com.google.GeminiMacOS",
+      "channel": "m1-prod",
+      "installer": {
+        "type": "dmg",
+        "url": "https://dl.google.com/release2/gemini/acoj4jmnjj4uyjkq4ilnozz55dqa_1.153.4.1690/Gemini-1.153.4.1690.dmg",
+        "sha256": "37390237e38e4bbb56549d5fef4a76bca9d992ede247e3cdb0e28a3eba6fb506",
+        "fallbackUrl": "https://dl.google.com/release2/j33ro/release/Gemini.dmg"
+      }
+    },
+    "windows-x64": {
+      "version": "1.26.0",
+      "wingetId": "Google.GeminiDesktop",
+      "installer": {
+        "type": "exe",
+        "url": "https://dl.google.com/release2/Google%20DeepMind/n5cemz4nyov2mper5ufc5uhigy_1.26.0/GeminiSetup-1.26.0_uncompressed.exe",
+        "sha256": "447a9e5c143667132b7e7f36b986bb2149cb3ac50a1bb1f2dd3210ad15c0541b"
+      }
+    }
+  }
+}
