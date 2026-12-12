@@ -35,6 +35,7 @@ ACTION="install"
 FORCE=0
 ASSUME_YES=0
 NO_SETUP=0
+SETUP_SUCCEEDED=0
 NO_MODIFY_PATH=0
 GEMINI_APP_MODE="${GEMINI_APP_GEMINI_ACTION:-auto}"
 MIN_NODE_VERSION="22.19.0"
@@ -61,9 +62,10 @@ else
 fi
 
 info()  { printf '%s==>%s %s\n' "$C_CYAN" "$C_RESET" "$*"; }
-ok()    { printf '%s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
-warn()  { printf '%s!%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
-err()   { printf '%s✗%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
+# 与 install.ps1 同一套前缀：==> / [OK] 写标准输出，[!] / [X] 写标准错误，不缩进。
+ok()    { printf '%s[OK]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn()  { printf '%s[!]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+err()   { printf '%s[X]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
 die()   { err "$*"; exit 1; }
 
 is_interactive() {
@@ -73,7 +75,9 @@ is_interactive() {
 prompt_line() {
   prompt_text="$1"
   default_val="${2:-}"
-  if ! is_interactive; then
+  # 只看能不能和终端对话，不看标准输出：调用方用 $(prompt_line …) 取回答，这时标准输出是管道，
+  # 用 is_interactive 判断会把每个提问都悄悄当成非交互、直接取默认值。
+  if [ "$ASSUME_YES" -ne 0 ] || [ ! -r /dev/tty ] || [ ! -w /dev/tty ]; then
     printf '%s' "$default_val"
     return 0
   fi
@@ -767,7 +771,11 @@ maybe_run_setup() {
   if ! is_interactive; then
     if [ "$ASSUME_YES" -eq 1 ]; then
       info "运行 gemini-app setup --yes..."
-      "$BIN_DIR/gemini-app" setup --yes || warn "gemini-app setup 未完全通过，请按上面提示处理后再运行 gemini-app setup。"
+      if "$BIN_DIR/gemini-app" setup --yes; then
+        SETUP_SUCCEEDED=1
+      else
+        warn "gemini-app setup 未完全通过，请按上面提示处理后再运行 gemini-app setup。"
+      fi
     else
       info "下一步：运行 gemini-app setup 完成辅助功能授权、后台托管与 MCP 配置。"
     fi
@@ -776,10 +784,80 @@ maybe_run_setup() {
 
   printf '\n'
   if prompt_yes_no "是否现在运行 gemini-app setup 完成环境配置（辅助功能授权、关闭自动更新、MCP 接入与体检）？" "y"; then
-    "$BIN_DIR/gemini-app" setup || warn "gemini-app setup 未完全通过，请按提示处理后重新运行 gemini-app setup。"
+    if "$BIN_DIR/gemini-app" setup; then
+      SETUP_SUCCEEDED=1
+    else
+      warn "gemini-app setup 未完全通过，请按提示处理后重新运行 gemini-app setup。"
+    fi
   else
     info "稍后可随时运行：$BIN_DIR/gemini-app setup"
   fi
+}
+
+# ---- 装完之后检测 Gemini App 是否已登录 ----
+
+# 拉起后台托管看一眼登录状态，输出 signed-in / signed-out / failed:<原因> / unknown:<原因>。
+gemini_login_state() {
+  if ! status_out=$("$BIN_DIR/gemini-app" service start 2>&1); then
+    printf 'failed:%s' "$(printf '%s' "$status_out" | tail -n 1)"
+    return 0
+  fi
+  case "$status_out" in
+    *还没有登录*) printf 'signed-out' ;;
+    *已就绪*) printf 'signed-in' ;;
+    *) printf 'unknown:%s' "$(printf '%s' "$status_out" | tail -n 1)" ;;
+  esac
+}
+
+# 完整的 setup 已经成功（它自带登录一步）时不再重复。否则看一眼登录状态：
+# 未登录时，交互模式下执行 gemini-app login（只在登录期间弹出 Gemini App 窗口，在窗口里完成 Google 登录，登完收回后台），
+# 之后安装脚本自己再查一次，并等使用者确认登录成功才往下走；仍未登录时问要不要重新弹出（最多 3 次）。
+# 非交互模式下只提示，不阻塞无人值守的安装。
+ensure_gemini_login() {
+  [ "$SETUP_SUCCEEDED" -eq 1 ] && return 0
+  [ -d "$APPLICATIONS_DIR/Gemini.app" ] || return 0
+  info "检查 Gemini App 登录状态..."
+  state=$(gemini_login_state)
+  case "$state" in
+    signed-in)
+      ok "Gemini App 已登录"
+      return 0
+      ;;
+    failed:*)
+      warn "无法检查 Gemini App 登录状态：${state#failed:}"
+      warn "请先运行 $BIN_DIR/gemini-app setup 完成辅助功能授权等准备。"
+      return 0
+      ;;
+    unknown:*)
+      warn "无法确定 Gemini App 是否已登录：${state#unknown:}"
+      return 0
+      ;;
+  esac
+  if ! is_interactive; then
+    warn "检测到 Gemini App 尚未登录，请在桌面环境中运行 gemini-app login 完成登录。"
+    return 0
+  fi
+  attempt=1
+  while :; do
+    warn "检测到 Gemini App 尚未登录，即将弹出 Gemini App 窗口引导登录（在窗口里完成 Google 登录，登完窗口自动收回）..."
+    "$BIN_DIR/gemini-app" login || true
+    # 不只相信 login 的结果：自己再查一次。
+    state=$(gemini_login_state)
+    if [ "$state" = "signed-in" ]; then
+      if prompt_yes_no "Gemini App 显示已登录。请确认你已在弹出的 Gemini App 窗口里登录成功" "y"; then
+        ok "Gemini App 登录完成"
+      else
+        warn "Gemini App 检测为已登录；如果登的不是你要的账号，运行 gemini-app login --switch 换账号。"
+      fi
+      return 0
+    fi
+    warn "Gemini App 仍未登录。"
+    if [ "$attempt" -ge 3 ] || ! prompt_yes_no "重新弹出登录窗口？" "y"; then
+      warn "登录未完成，稍后可运行 gemini-app login 重试。"
+      return 0
+    fi
+    attempt=$((attempt + 1))
+  done
 }
 
 # ---- 主流程 ----
@@ -864,6 +942,7 @@ main() {
   install_release_bundle "$archive_file" "$resolved_tag"
   handle_native_gemini_app
   maybe_run_setup
+  ensure_gemini_login
 
   printf '\n%s安装完成！%s 运行 %sgemini-app --version%s 验证，或直接输入 %sgemini-app%s 开始使用。\n' \
     "$C_GREEN$C_BOLD" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_BOLD" "$C_RESET"

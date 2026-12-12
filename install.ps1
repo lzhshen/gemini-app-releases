@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  gemini-app Windows (x64) 一键安装、升级与卸载脚本。
+  gemini-app Windows（x64 / ARM64）一键安装、升级与卸载脚本。
 
 .DESCRIPTION
   一键安装命令：
@@ -44,11 +44,24 @@ $MinNodeVersion = [version]"22.19.0"
 $BinDir = Join-Path $InstallDir "bin"
 $GhToken = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { "" }
 $Script:NodeBin = ""
+$Script:SetupSucceeded = $false
 
+# 与 install.sh 同一套前缀：==> / [OK] 写标准输出，[!] / [X] 写标准错误，不缩进。
 function Write-Info([string]$Msg) { Write-Host "==> $Msg" -ForegroundColor Cyan }
-function Write-Ok([string]$Msg)   { Write-Host "  [OK] $Msg" -ForegroundColor Green }
-function Write-Warn([string]$Msg) { Write-Host "  [!] $Msg" -ForegroundColor Yellow }
-function Write-Err([string]$Msg)  { Write-Host "  [X] $Msg" -ForegroundColor Red }
+function Write-Ok([string]$Msg)   { Write-Host "[OK] $Msg" -ForegroundColor Green }
+# 标准错误直接连着控制台时，[Console]::Error 按系统代码页写，中文会变成 ??（Windows PowerShell 5.1，2026-12-12 实测）：
+# 这时改用 Write-Host（走控制台的 Unicode 接口），与标准输出同在一块屏幕上；被重定向时照旧写标准错误。
+function Write-StdErr([string]$Line, [ConsoleColor]$Color) {
+  if ([Console]::IsErrorRedirected) { [Console]::Error.WriteLine($Line) } else { Write-Host $Line -ForegroundColor $Color }
+}
+function Write-Warn([string]$Msg) { Write-StdErr "[!] $Msg" Yellow }
+function Write-Err([string]$Msg)  { Write-StdErr "[X] $Msg" Red }
+
+# 未处理的错误一律以 [X] 写到标准错误并以退出码 1 结束（对应 install.sh 的 die）。
+trap {
+  Write-Err $_.Exception.Message
+  exit 1
+}
 
 function Test-IsInteractive {
   return (-not $Yes) -and (-not [Console]::IsInputRedirected) -and (-not [Console]::IsOutputRedirected)
@@ -75,28 +88,36 @@ function Compare-DotVersions([string]$A, [string]$B) {
   return 0
 }
 
+# 捕获原生命令的输出。gemini-app（Node.js）总是输出 UTF-8，而 Windows PowerShell 5.1 按 [Console]::OutputEncoding
+# （系统 OEM 代码页）解码捕获的输出：捕获期间临时改成不带 BOM 的 UTF-8，结束后恢复。
 function Invoke-NativeQuiet([string]$Exe, [string[]]$ArgsList) {
   $prevPref = $ErrorActionPreference
+  $prevEncoding = [Console]::OutputEncoding
   $ErrorActionPreference = "Continue"
   try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
     $output = & $Exe @ArgsList 2>&1
     $code = $LASTEXITCODE
-    return @{ ExitCode = $code; Output = ($output | Out-String) }
+    # Windows PowerShell 5.1 把标准错误的每一行包成 ErrorRecord（NativeCommandError），只取原文。
+    $lines = $output | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } }
+    return @{ ExitCode = $code; Output = ($lines -join "`n") }
   } finally {
+    [Console]::OutputEncoding = $prevEncoding
     $ErrorActionPreference = $prevPref
   }
 }
 
 function Test-Platform {
   if (-not [Environment]::Is64BitOperatingSystem) {
-    throw "gemini-app 仅支持 64 位 Windows (x64)。"
+    throw "gemini-app 仅支持 64 位 Windows（x64 或 ARM64）。"
   }
   $arch = $env:PROCESSOR_ARCHITECTURE
-  if ($arch -and $arch -notin @("AMD64", "x64")) {
-    throw "当前处理器架构为 $arch，gemini-app Windows Release 目前仅提供 windows-x64。"
+  if ($arch -and $arch -notin @("AMD64", "x64", "ARM64")) {
+    throw "当前处理器架构为 $arch，gemini-app Windows Release 只提供 windows-x64（ARM64 上经系统的 x64 仿真运行）。"
   }
+  $archNote = if ($arch -eq "ARM64") { "ARM64，经 x64 仿真运行" } else { "x64" }
   $osVer = [Environment]::OSVersion.Version
-  Write-Ok "系统环境：Windows $($osVer.Major).$($osVer.Minor) (Build $($osVer.Build), x64)"
+  Write-Ok "系统环境：Windows $($osVer.Major).$($osVer.Minor) (Build $($osVer.Build), $archNote)"
 }
 
 function Find-NodeBinary {
@@ -335,17 +356,16 @@ function Install-ReleaseBundle([string]$ZipPath, [string]$ResolvedTag, [string]$
   }
   if (Test-Path $backupDir) { Remove-Item -Recurse -Force $backupDir }
 
-  # 生成干净的命令入口（内核会自动发现同级 driver\gemini-app-driver.exe）
+  # 生成干净的命令入口（内核会自动发现同级 driver\gemini-app-driver.exe）。
+  # 不把 node 的调用放进括号块：块里的 %ERRORLEVEL% 在解析时就展开成 0，退出码会丢掉。
   New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
   $cmdContent = @"
 @echo off
 setlocal
 set "GA_HOME=$InstallDir"
-if exist "$($Script:NodeBin)" (
-  "$($Script:NodeBin)" "%GA_HOME%\app\bin\gemini-app.js" %*
-  exit /b %ERRORLEVEL%
-)
-node "%GA_HOME%\app\bin\gemini-app.js" %*
+set "GA_NODE=node"
+if exist "$($Script:NodeBin)" set "GA_NODE=$($Script:NodeBin)"
+"%GA_NODE%" "%GA_HOME%\app\bin\gemini-app.js" %*
 exit /b %ERRORLEVEL%
 "@
   Set-Content -Path (Join-Path $BinDir "gemini-app.cmd") -Value $cmdContent -Encoding ASCII
@@ -542,7 +562,7 @@ function Invoke-PostInstallSetup {
     if ($Yes) {
       Write-Info "运行 gemini-app setup --yes..."
       & $cmdPath setup --yes
-      if ($LASTEXITCODE -ne 0) { Write-Warn "gemini-app setup 未完全通过，请按提示处理后重试。" }
+      if ($LASTEXITCODE -eq 0) { $Script:SetupSucceeded = $true } else { Write-Warn "gemini-app setup 未完全通过，请按提示处理后重试。" }
     } else {
       Write-Info "下一步：运行 gemini-app setup 完成后台托管与环境体检。"
     }
@@ -552,9 +572,60 @@ function Invoke-PostInstallSetup {
   Write-Host ""
   if (Read-YesNo "是否现在运行 gemini-app setup 完成环境配置与体检？" $true) {
     & $cmdPath setup
-    if ($LASTEXITCODE -ne 0) { Write-Warn "gemini-app setup 未完全通过，请按提示处理后重新运行 gemini-app setup。" }
+    if ($LASTEXITCODE -eq 0) { $Script:SetupSucceeded = $true } else { Write-Warn "gemini-app setup 未完全通过，请按提示处理后重新运行 gemini-app setup。" }
   } else {
     Write-Info "稍后可随时运行：gemini-app setup"
+  }
+}
+
+# 装完之后检测 Gemini App 是否已登录（与 install.sh 的 ensure_gemini_login 一致）：完整的 setup 已经成功时不再重复。
+# 未登录时，交互模式下主动执行 gemini-app login（只在登录期间弹出 Gemini App 窗口，在窗口里完成 Google 登录，登完收回后台），
+# 之后安装脚本自己再查一次，并等使用者确认登录成功才往下走；仍未登录时问要不要重新弹出（最多 3 次）。
+# 非交互模式下只提示，不阻塞无人值守的安装。
+# 拉起后台托管看一眼登录状态：交回 State（signed-in / signed-out / failed / unknown）与最后一行输出。
+function Get-GeminiLoginState([string]$CmdPath) {
+  $res = Invoke-NativeQuiet $CmdPath @("service", "start")
+  $lastLine = (($res.Output -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+  $state = if ($res.ExitCode -ne 0) { "failed" } elseif ($res.Output -match "还没有登录") { "signed-out" } elseif ($res.Output -match "已就绪") { "signed-in" } else { "unknown" }
+  return @{ State = $state; Line = $lastLine }
+}
+
+function Invoke-PostInstallLoginCheck {
+  if ($Script:SetupSucceeded) { return }
+  if (-not (Get-InstalledGeminiAppVersion)) { return }
+  $cmdPath = Join-Path $BinDir "gemini-app.cmd"
+  Write-Info "检查 Gemini App 登录状态..."
+  $check = Get-GeminiLoginState $cmdPath
+  switch ($check.State) {
+    "signed-in" { Write-Ok "Gemini App 已登录"; return }
+    "failed" {
+      Write-Warn "无法检查 Gemini App 登录状态：$($check.Line)"
+      Write-Warn "请先运行 gemini-app setup 完成准备（如关掉自己打开的 Gemini App 窗口）。"
+      return
+    }
+    "unknown" { Write-Warn "无法确定 Gemini App 是否已登录：$($check.Line)"; return }
+  }
+  if (-not (Test-IsInteractive)) {
+    Write-Warn "检测到 Gemini App 尚未登录，请在桌面环境中运行 gemini-app login 完成登录。"
+    return
+  }
+  for ($attempt = 1; ; $attempt++) {
+    Write-Warn "检测到 Gemini App 尚未登录，即将弹出 Gemini App 窗口引导登录（在窗口里完成 Google 登录，登完窗口自动收回）..."
+    & $cmdPath login
+    # 不只相信 login 的结果：自己再查一次。
+    if ((Get-GeminiLoginState $cmdPath).State -eq "signed-in") {
+      if (Read-YesNo "Gemini App 显示已登录。请确认你已在弹出的 Gemini App 窗口里登录成功" $true) {
+        Write-Ok "Gemini App 登录完成"
+      } else {
+        Write-Warn "Gemini App 检测为已登录；如果登的不是你要的账号，运行 gemini-app login --switch 换账号。"
+      }
+      return
+    }
+    Write-Warn "Gemini App 仍未登录。"
+    if ($attempt -ge 3 -or -not (Read-YesNo "重新弹出登录窗口？" $true)) {
+      Write-Warn "登录未完成，稍后可运行 gemini-app login 重试。"
+      return
+    }
   }
 }
 
@@ -637,6 +708,7 @@ try {
   Install-ReleaseBundle $zipFile $resolvedTag $workDir
   Invoke-NativeGeminiAppCheck $workDir
   Invoke-PostInstallSetup
+  Invoke-PostInstallLoginCheck
 
   Write-Host ""
   Write-Host "安装完成！运行 gemini-app --version 验证，或直接输入 gemini-app 开始使用。" -ForegroundColor Green

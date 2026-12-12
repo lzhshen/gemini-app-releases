@@ -1,6 +1,6 @@
 # gemini-app
 
-把本机已登录的 Gemini 桌面应用包装成命令行工具，支持 macOS（Apple Silicon）和 Windows（x64）。所有请求都交由本机 Gemini App 执行，使用应用自身订阅与额度，不提取凭据，也不调用私有接口。
+把本机已登录的 Gemini 桌面应用包装成命令行工具，支持 macOS（Apple Silicon）和 Windows（x64；ARM64 经系统的 x64 仿真运行）。所有请求都交由本机 Gemini App 执行，使用应用自身订阅与额度，不提取凭据，也不调用私有接口。
 
 > 本仓库为 `gemini-app` 的官方公开分发仓库，提供预编译 Release 产物与一键安装脚本。
 
@@ -12,7 +12,7 @@
 curl -fsSL https://raw.githubusercontent.com/lzhshen/gemini-app-releases/main/install.sh | sh
 ```
 
-### Windows（x64，Windows 10/11）
+### Windows（x64 / ARM64，Windows 10/11）
 
 ```powershell
 powershell -c "irm https://raw.githubusercontent.com/lzhshen/gemini-app-releases/main/install.ps1 | iex"
@@ -52,5 +52,5 @@ gemini-app doctor                            # 只读环境体检（含原生 Ge
 
 - Node.js 22.19 或更高。
 - macOS 15 及以上（Apple Silicon），运行 `gemini-app` 的终端需要辅助功能权限（`gemini-app setup` 会检测并引导）。
-- Windows 10/11（x64）；`--add-dir` 本地目录和 task 模式需要 Windows 11 24H2（Build 26100）及以上。
+- Windows 10/11（x64；ARM64 经 x64 仿真运行）；`--add-dir` 本地目录和 task 模式需要 Windows 11 24H2（Build 26100）及以上。
 - 当前已验证的原生 Gemini App 版本见 [`compat.json`](compat.json)。
