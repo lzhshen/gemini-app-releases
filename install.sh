@@ -1,15 +1,15 @@
 #!/bin/sh
-# gemini-app macOS (Apple Silicon) 一键安装、升级与卸载脚本
+# gemini-app-cli macOS (Apple Silicon) 一键安装、升级与卸载脚本
 #
 # 用法：
 #   curl -fsSL https://raw.githubusercontent.com/lzhshen/gemini-app-releases/main/install.sh | sh
 #
 # 常用选项（可通过 `sh -s -- <选项>` 或环境变量传入）：
 #   --version <vX.Y.Z>              安装指定版本（也可用 GEMINI_APP_VERSION）
-#   --uninstall                     卸载 gemini-app（先运行 gemini-app uninstall）
+#   --uninstall                     卸载 gemini-app-cli（先运行 gemini-app-cli uninstall）
 #   --force                         升级/卸载时强制停止正在运行的后台任务
 #   --yes, -y                       非交互模式，自动采用默认选项
-#   --no-setup                      安装完成后跳过 gemini-app setup
+#   --no-setup                      安装完成后跳过 gemini-app-cli setup
 #   --no-modify-path                不自动修改 shell 配置文件添加 PATH
 #   --gemini-app=<auto|install|skip|downgrade>
 #                                   控制原生 Gemini App 版本处理策略（默认 auto）
@@ -29,6 +29,9 @@ REPO="${GEMINI_APP_REPO:-lzhshen/gemini-app-releases}"
 REQUESTED_VERSION="${GEMINI_APP_VERSION:-}"
 INSTALL_DIR="${GEMINI_APP_INSTALL_DIR:-$HOME/.local/share/gemini-app}"
 BIN_DIR="${GEMINI_APP_BIN_DIR:-$HOME/.local/bin}"
+# 命令名（规则 24）：gemini-app-cli 是主命令，gemini-app 是一直保留、行为相同的旧名字（待确认问题 LQ12）。
+CLI_NAME="gemini-app-cli"
+LEGACY_CLI_NAME="gemini-app"
 APPLICATIONS_DIR="${GEMINI_APP_APPLICATIONS_DIR:-/Applications}"
 ARCHIVE_PATH="${GEMINI_APP_ARCHIVE:-}"
 ACTION="install"
@@ -112,8 +115,8 @@ prompt_yes_no() {
 # ---- 参数解析 ----
 
 usage() {
-  cat <<'EOF'
-gemini-app macOS 安装脚本
+  cat <<EOF
+${CLI_NAME} macOS 安装脚本
 
 用法：
   curl -fsSL https://raw.githubusercontent.com/lzhshen/gemini-app-releases/main/install.sh | sh
@@ -121,10 +124,10 @@ gemini-app macOS 安装脚本
 
 选项：
   --version <vX.Y.Z>              安装指定版本（默认最新 Release）
-  --uninstall                     卸载 gemini-app
+  --uninstall                     卸载 ${CLI_NAME}
   --force                         强制停止活跃任务并覆盖/卸载
   --yes, -y                       非交互模式，采用默认选项
-  --no-setup                      安装后跳过 gemini-app setup
+  --no-setup                      安装后跳过 ${CLI_NAME} setup
   --no-modify-path                不自动写入 shell PATH 配置
   --gemini-app=<auto|install|skip|downgrade>
                                   原生 Gemini App 版本策略（默认 auto）
@@ -215,7 +218,7 @@ check_platform() {
   os_name=$(uname -s)
   arch_name=$(uname -m)
   if [ "$os_name" != "Darwin" ]; then
-    die "此脚本用于 macOS。gemini-app 仅支持 macOS (Apple Silicon) 和 Windows (x64)；Windows 请使用 install.ps1。"
+    die "此脚本用于 macOS。${CLI_NAME} 仅支持 macOS (Apple Silicon) 和 Windows (x64)；Windows 请使用 install.ps1。"
   fi
   if [ "$arch_name" != "arm64" ]; then
     die "检测到架构 $arch_name：官方 macOS 版 Gemini App 仅支持 Apple Silicon (arm64)，暂不支持 Intel Mac。"
@@ -223,7 +226,7 @@ check_platform() {
   mac_ver=$(sw_vers -productVersion 2>/dev/null || echo "0.0")
   mac_major=$(printf '%s' "$mac_ver" | awk -F. '{print $1+0}')
   if [ "$mac_major" -lt "$MIN_MACOS_MAJOR" ]; then
-    die "当前 macOS 版本为 $mac_ver，gemini-app 与官方 Gemini App 需要 macOS ${MIN_MACOS_MAJOR} 及以上。"
+    die "当前 macOS 版本为 $mac_ver，${CLI_NAME} 与官方 Gemini App 需要 macOS ${MIN_MACOS_MAJOR} 及以上。"
   fi
   ok "系统环境：macOS $mac_ver (arm64)"
 }
@@ -405,10 +408,20 @@ verify_sha256() {
 
 # ---- 停止已有服务 & 卸载 ----
 
+# 已装好的命令入口：先找新名字，升级前的旧安装只有旧名字。
+existing_cli() {
+  for name in "$CLI_NAME" "$LEGACY_CLI_NAME"; do
+    if [ -x "$BIN_DIR/$name" ]; then
+      printf '%s\n' "$BIN_DIR/$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
 stop_existing_service() {
-  existing_bin="$BIN_DIR/gemini-app"
-  [ -x "$existing_bin" ] || return 0
-  info "检查并停止已运行的 gemini-app 后台托管..."
+  existing_bin=$(existing_cli) || return 0
+  info "检查并停止已运行的 $CLI_NAME 后台托管..."
   stop_args="service stop"
   if [ "$FORCE" -eq 1 ]; then
     stop_args="service stop --force"
@@ -426,44 +439,48 @@ stop_existing_service() {
 }
 
 do_uninstall() {
-  info "开始卸载 gemini-app..."
-  existing_bin="$BIN_DIR/gemini-app"
-  if [ -x "$existing_bin" ]; then
+  info "开始卸载 $CLI_NAME..."
+  if existing_bin=$(existing_cli); then
     if [ "$FORCE" -eq 1 ]; then
-      "$existing_bin" uninstall --force || die "gemini-app uninstall 执行失败，未删除程序文件。"
+      "$existing_bin" uninstall --force || die "${CLI_NAME} uninstall 执行失败，未删除程序文件。"
     else
-      "$existing_bin" uninstall || die "gemini-app uninstall 执行失败（若有运行在进行可加 --force），未删除程序文件。"
+      "$existing_bin" uninstall || die "${CLI_NAME} uninstall 执行失败（若有运行在进行可加 --force），未删除程序文件。"
     fi
   else
-    warn "未在 $BIN_DIR 找到 gemini-app，跳过 CLI 清理步骤。"
+    warn "未在 $BIN_DIR 找到 $CLI_NAME，跳过 CLI 清理步骤。"
   fi
 
   if [ -d "$INSTALL_DIR" ]; then
     rm -rf "$INSTALL_DIR"
     ok "已删除安装目录：$INSTALL_DIR"
   fi
-  if [ -e "$BIN_DIR/gemini-app" ] || [ -L "$BIN_DIR/gemini-app" ]; then
-    rm -f "$BIN_DIR/gemini-app"
-    ok "已删除命令入口：$BIN_DIR/gemini-app"
-  fi
-  ok "gemini-app 卸载完成（原生 Gemini App 与对话数据未受影响）。"
+  for name in "$CLI_NAME" "$LEGACY_CLI_NAME"; do
+    if [ -e "$BIN_DIR/$name" ] || [ -L "$BIN_DIR/$name" ]; then
+      rm -f "$BIN_DIR/$name"
+      ok "已删除命令入口：$BIN_DIR/$name"
+    fi
+  done
+  ok "$CLI_NAME 卸载完成（原生 Gemini App 与对话数据未受影响）。"
 }
 
 # ---- 安装 CLI + 原生驱动 + PATH ----
 
 write_launcher() {
   mkdir -p "$BIN_DIR"
-  launcher_path="$BIN_DIR/gemini-app"
-  cat > "$launcher_path" <<EOF
+  # 新旧两个名字各一个启动器，都指向同一个入口脚本。
+  for name in "$CLI_NAME" "$LEGACY_CLI_NAME"; do
+    launcher_path="$BIN_DIR/$name"
+    cat > "$launcher_path" <<EOF
 #!/bin/sh
-# gemini-app managed launcher (generated by install.sh)
+# ${CLI_NAME} managed launcher (generated by install.sh)
 GA_HOME="$INSTALL_DIR"
 if [ -x "$NODE_BIN" ]; then
   exec "$NODE_BIN" "\$GA_HOME/app/bin/gemini-app.js" "\$@"
 fi
 exec node "\$GA_HOME/app/bin/gemini-app.js" "\$@"
 EOF
-  chmod 0755 "$launcher_path"
+    chmod 0755 "$launcher_path"
+  done
 }
 
 ensure_path_configured() {
@@ -554,7 +571,7 @@ install_release_bundle() {
 
   write_launcher
   ensure_path_configured
-  ok "已安装 gemini-app v${installed_ver} 到 $INSTALL_DIR"
+  ok "已安装 $CLI_NAME v${installed_ver} 到 $INSTALL_DIR"
 }
 
 # ---- 原生 Gemini App 版本核验与四态处理 ----
@@ -687,7 +704,7 @@ handle_native_gemini_app() {
       if prompt_yes_no "是否现在从 Google 官方直链一键安装已验证版本 Gemini App ${pinned_ver}？" "y"; then
         install_gemini_app_from_dmg "$pinned_url" "$pinned_sha" "$pinned_ver" ""
       else
-        warn "已跳过安装 Gemini App。安装完成后再运行 gemini-app setup 即可。"
+        warn "已跳过安装 Gemini App。安装完成后再运行 ${CLI_NAME} setup 即可。"
       fi
     else
       warn "非交互模式下跳过自动安装 Gemini App（可加 --gemini-app=install 自动安装 ${pinned_ver}）。"
@@ -727,12 +744,12 @@ handle_native_gemini_app() {
   warn "不同版本的界面结构可能发生变化，可能导致部分操作异常；建议安装后关闭 Gemini App 自动更新。"
   if [ "$GEMINI_APP_MODE" = "downgrade" ]; then
     install_gemini_app_from_dmg "$pinned_url" "$pinned_sha" "$pinned_ver" "$installed_app_ver"
-    warn "降级完成后请启动 Gemini App 确认登录状态，并在 gemini-app setup 中保持关闭自动更新。"
+    warn "降级完成后请启动 Gemini App 确认登录状态，并在 ${CLI_NAME} setup 中保持关闭自动更新。"
     return 0
   fi
   if is_interactive; then
     printf '\n请选择处理方式：\n' >/dev/tty
-    printf '  1) 保留当前更高版本 (%s) 继续（默认，推荐先跑 gemini-app doctor 实测）\n' "$installed_app_ver" >/dev/tty
+    printf '  1) 保留当前更高版本 (%s) 继续（默认，推荐先跑 %s doctor 实测）\n' "$installed_app_ver" "$CLI_NAME" >/dev/tty
     printf '  2) 备份原 App 并降级安装已验证版本 (%s)（可能需要重新登录，并须关闭自动更新）\n' "$pinned_ver" >/dev/tty
     printf '  3) 中止安装\n' >/dev/tty
     choice=$(prompt_line "请输入选项 [1/2/3]（默认 1）: " "1")
@@ -756,41 +773,41 @@ handle_native_gemini_app() {
   fi
 }
 
-# ---- 安装后接力运行 gemini-app setup ----
+# ---- 安装后接力运行 gemini-app-cli setup ----
 
 maybe_run_setup() {
   if [ "$NO_SETUP" -eq 1 ]; then
-    info "已跳过 gemini-app setup（--no-setup）。随时可运行：$BIN_DIR/gemini-app setup"
+    info "已跳过 ${CLI_NAME} setup（--no-setup）。随时可运行：$BIN_DIR/$CLI_NAME setup"
     return 0
   fi
   if [ ! -d "$APPLICATIONS_DIR/Gemini.app" ]; then
-    warn "尚未安装原生 Gemini App，跳过 setup。装好 Gemini App 后请运行：$BIN_DIR/gemini-app setup"
+    warn "尚未安装原生 Gemini App，跳过 setup。装好 Gemini App 后请运行：$BIN_DIR/$CLI_NAME setup"
     return 0
   fi
 
   if ! is_interactive; then
     if [ "$ASSUME_YES" -eq 1 ]; then
-      info "运行 gemini-app setup --yes..."
-      if "$BIN_DIR/gemini-app" setup --yes; then
+      info "运行 ${CLI_NAME} setup --yes..."
+      if "$BIN_DIR/$CLI_NAME" setup --yes; then
         SETUP_SUCCEEDED=1
       else
-        warn "gemini-app setup 未完全通过，请按上面提示处理后再运行 gemini-app setup。"
+        warn "${CLI_NAME} setup 未完全通过，请按上面提示处理后再运行 ${CLI_NAME} setup。"
       fi
     else
-      info "下一步：运行 gemini-app setup 完成辅助功能授权、后台托管与 MCP 配置。"
+      info "下一步：运行 ${CLI_NAME} setup 完成辅助功能授权、后台托管与 MCP 配置。"
     fi
     return 0
   fi
 
   printf '\n'
-  if prompt_yes_no "是否现在运行 gemini-app setup 完成环境配置（辅助功能授权、关闭自动更新、MCP 接入与体检）？" "y"; then
-    if "$BIN_DIR/gemini-app" setup; then
+  if prompt_yes_no "是否现在运行 ${CLI_NAME} setup 完成环境配置（辅助功能授权、关闭自动更新、MCP 接入与体检）？" "y"; then
+    if "$BIN_DIR/$CLI_NAME" setup; then
       SETUP_SUCCEEDED=1
     else
-      warn "gemini-app setup 未完全通过，请按提示处理后重新运行 gemini-app setup。"
+      warn "${CLI_NAME} setup 未完全通过，请按提示处理后重新运行 ${CLI_NAME} setup。"
     fi
   else
-    info "稍后可随时运行：$BIN_DIR/gemini-app setup"
+    info "稍后可随时运行：$BIN_DIR/$CLI_NAME setup"
   fi
 }
 
@@ -798,7 +815,7 @@ maybe_run_setup() {
 
 # 拉起后台托管看一眼登录状态，输出 signed-in / signed-out / failed:<原因> / unknown:<原因>。
 gemini_login_state() {
-  if ! status_out=$("$BIN_DIR/gemini-app" service start 2>&1); then
+  if ! status_out=$("$BIN_DIR/$CLI_NAME" service start 2>&1); then
     printf 'failed:%s' "$(printf '%s' "$status_out" | tail -n 1)"
     return 0
   fi
@@ -810,7 +827,7 @@ gemini_login_state() {
 }
 
 # 完整的 setup 已经成功（它自带登录一步）时不再重复。否则看一眼登录状态：
-# 未登录时，交互模式下执行 gemini-app login（只在登录期间弹出 Gemini App 窗口，在窗口里完成 Google 登录，登完收回后台），
+# 未登录时，交互模式下执行 gemini-app-cli app-login（只在登录期间弹出 Gemini App 窗口，在窗口里完成 Google 登录，登完收回后台），
 # 之后安装脚本自己再查一次，并等使用者确认登录成功才往下走；仍未登录时问要不要重新弹出（最多 3 次）。
 # 非交互模式下只提示，不阻塞无人值守的安装。
 ensure_gemini_login() {
@@ -825,7 +842,7 @@ ensure_gemini_login() {
       ;;
     failed:*)
       warn "无法检查 Gemini App 登录状态：${state#failed:}"
-      warn "请先运行 $BIN_DIR/gemini-app setup 完成辅助功能授权等准备。"
+      warn "请先运行 $BIN_DIR/$CLI_NAME setup 完成辅助功能授权等准备。"
       return 0
       ;;
     unknown:*)
@@ -834,26 +851,26 @@ ensure_gemini_login() {
       ;;
   esac
   if ! is_interactive; then
-    warn "检测到 Gemini App 尚未登录，请在桌面环境中运行 gemini-app login 完成登录。"
+    warn "检测到 Gemini App 尚未登录，请在桌面环境中运行 ${CLI_NAME} app-login 完成登录。"
     return 0
   fi
   attempt=1
   while :; do
     warn "检测到 Gemini App 尚未登录，即将弹出 Gemini App 窗口引导登录（在窗口里完成 Google 登录，登完窗口自动收回）..."
-    "$BIN_DIR/gemini-app" login || true
-    # 不只相信 login 的结果：自己再查一次。
+    "$BIN_DIR/$CLI_NAME" app-login || true
+    # 不只相信 app-login 的结果：自己再查一次。
     state=$(gemini_login_state)
     if [ "$state" = "signed-in" ]; then
       if prompt_yes_no "Gemini App 显示已登录。请确认你已在弹出的 Gemini App 窗口里登录成功" "y"; then
         ok "Gemini App 登录完成"
       else
-        warn "Gemini App 检测为已登录；如果登的不是你要的账号，运行 gemini-app login --switch 换账号。"
+        warn "Gemini App 检测为已登录；如果登的不是你要的账号，运行 ${CLI_NAME} app-login --switch 换账号。"
       fi
       return 0
     fi
     warn "Gemini App 仍未登录。"
     if [ "$attempt" -ge 3 ] || ! prompt_yes_no "重新弹出登录窗口？" "y"; then
-      warn "登录未完成，稍后可运行 gemini-app login 重试。"
+      warn "登录未完成，稍后可运行 ${CLI_NAME} app-login 重试。"
       return 0
     fi
     attempt=$((attempt + 1))
@@ -865,8 +882,8 @@ ensure_gemini_login() {
 main() {
   parse_args "$@"
 
-  printf '\n%s  gemini-app Installer (macOS)%s\n%s  把本机已登录的 Gemini 桌面应用包装成命令行工具%s\n\n' \
-    "$C_BOLD" "$C_RESET" "$C_DIM" "$C_RESET"
+  printf '\n%s  %s Installer (macOS)%s\n%s  把本机已登录的 Gemini 桌面应用包装成命令行工具%s\n\n' \
+    "$C_BOLD" "$CLI_NAME" "$C_RESET" "$C_DIM" "$C_RESET"
 
   check_platform
 
@@ -881,9 +898,9 @@ main() {
   # 交互模式下如检测到已安装，提供升级/卸载选择菜单
   if [ -z "$ARCHIVE_PATH" ] && [ -z "$REQUESTED_VERSION" ] && [ -d "$INSTALL_DIR" ] && is_interactive; then
     current_ver=$(cat "$INSTALL_DIR/VERSION" 2>/dev/null | tr -d '[:space:]' || echo "unknown")
-    info "检测到已安装 gemini-app (v${current_ver}) 于 $INSTALL_DIR"
+    info "检测到已安装 ${CLI_NAME} (v${current_ver}) 于 $INSTALL_DIR"
     printf '  1) 升级 / 重新安装（默认）\n' >/dev/tty
-    printf '  2) 卸载 gemini-app\n' >/dev/tty
+    printf '  2) 卸载 %s\n' "$CLI_NAME" >/dev/tty
     printf '  3) 退出\n' >/dev/tty
     menu_choice=$(prompt_line "请选择操作 [1/2/3]（默认 1）: " "1")
     case "$menu_choice" in
@@ -944,8 +961,8 @@ main() {
   maybe_run_setup
   ensure_gemini_login
 
-  printf '\n%s安装完成！%s 运行 %sgemini-app --version%s 验证，或直接输入 %sgemini-app%s 开始使用。\n' \
-    "$C_GREEN$C_BOLD" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_BOLD" "$C_RESET"
+  printf '\n%s安装完成：%s v%s%s 直接输入 %s%s%s 开始使用（旧名字 %s 仍然可用）。\n' \
+    "$C_GREEN$C_BOLD" "$CLI_NAME" "$installed_ver" "$C_RESET" "$C_BOLD" "$CLI_NAME" "$C_RESET" "$LEGACY_CLI_NAME"
 }
 
 main "$@"

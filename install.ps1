@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  gemini-app Windows（x64 / ARM64）一键安装、升级与卸载脚本。
+  gemini-app-cli Windows（x64 / ARM64）一键安装、升级与卸载脚本。
 
 .DESCRIPTION
   一键安装命令：
@@ -9,10 +9,10 @@
 
   支持通过参数或环境变量控制：
     -Version / $env:GEMINI_APP_VERSION           指定版本（例如 v0.7.0）
-    -Uninstall / $env:GEMINI_APP_UNINSTALL=1     卸载 gemini-app
+    -Uninstall / $env:GEMINI_APP_UNINSTALL=1     卸载 gemini-app-cli
     -Force / $env:GEMINI_APP_FORCE=1             强制停止活跃任务并覆盖/卸载
     -Yes / $env:GEMINI_APP_YES=1                 非交互模式，自动采用默认选项
-    -NoSetup / $env:GEMINI_APP_NO_SETUP=1        安装后跳过 gemini-app setup
+    -NoSetup / $env:GEMINI_APP_NO_SETUP=1        安装后跳过 gemini-app-cli setup
     -NoModifyPath / $env:GEMINI_APP_NO_MODIFY_PATH=1
                                                  不自动修改用户 PATH
     -GeminiApp / $env:GEMINI_APP_GEMINI_ACTION   原生 Gemini App 版本策略：auto|install|skip|downgrade
@@ -42,9 +42,13 @@ $ErrorActionPreference = "Stop"
 
 $MinNodeVersion = [version]"22.19.0"
 $BinDir = Join-Path $InstallDir "bin"
+# 命令名（规则 24）：gemini-app-cli 是主命令，gemini-app 是一直保留、行为相同的旧名字（待确认问题 LQ12）。
+$CliName = "gemini-app-cli"
+$LegacyCliName = "gemini-app"
 $GhToken = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { "" }
 $Script:NodeBin = ""
 $Script:SetupSucceeded = $false
+$Script:InstalledCliVer = ""
 
 # 与 install.sh 同一套前缀：==> / [OK] 写标准输出，[!] / [X] 写标准错误，不缩进。
 function Write-Info([string]$Msg) { Write-Host "==> $Msg" -ForegroundColor Cyan }
@@ -109,11 +113,11 @@ function Invoke-NativeQuiet([string]$Exe, [string[]]$ArgsList) {
 
 function Test-Platform {
   if (-not [Environment]::Is64BitOperatingSystem) {
-    throw "gemini-app 仅支持 64 位 Windows（x64 或 ARM64）。"
+    throw "${CliName} 仅支持 64 位 Windows（x64 或 ARM64）。"
   }
   $arch = $env:PROCESSOR_ARCHITECTURE
   if ($arch -and $arch -notin @("AMD64", "x64", "ARM64")) {
-    throw "当前处理器架构为 $arch，gemini-app Windows Release 只提供 windows-x64（ARM64 上经系统的 x64 仿真运行）。"
+    throw "当前处理器架构为 $arch，${CliName} Windows Release 只提供 windows-x64（ARM64 上经系统的 x64 仿真运行）。"
   }
   $archNote = if ($arch -eq "ARM64") { "ARM64，经 x64 仿真运行" } else { "x64" }
   $osVer = [Environment]::OSVersion.Version
@@ -246,10 +250,19 @@ function Assert-Sha256([string]$FilePath, [string]$Expected) {
   }
 }
 
+# 已装好的命令入口：先找新名字，升级前的旧安装只有旧名字；都没有时交回 $null。
+function Get-ExistingCliCmd {
+  foreach ($name in @($CliName, $LegacyCliName)) {
+    $candidate = Join-Path $BinDir "$name.cmd"
+    if (Test-Path $candidate) { return $candidate }
+  }
+  return $null
+}
+
 function Stop-ExistingService {
-  $existingCmd = Join-Path $BinDir "gemini-app.cmd"
-  if (-not (Test-Path $existingCmd)) { return }
-  Write-Info "检查并停止已运行的 gemini-app 后台托管..."
+  $existingCmd = Get-ExistingCliCmd
+  if (-not $existingCmd) { return }
+  Write-Info "检查并停止已运行的 $CliName 后台托管..."
   $argsList = @("service", "stop")
   if ($Force) { $argsList += "--force" }
   $res = Invoke-NativeQuiet $existingCmd $argsList
@@ -262,27 +275,35 @@ function Stop-ExistingService {
 }
 
 function Invoke-Uninstall {
-  Write-Info "开始卸载 gemini-app..."
-  $existingCmd = Join-Path $BinDir "gemini-app.cmd"
-  if (Test-Path $existingCmd) {
+  Write-Info "开始卸载 $CliName..."
+  $existingCmd = Get-ExistingCliCmd
+  if ($existingCmd) {
     $argsList = @("uninstall")
     if ($Force) { $argsList += "--force" }
     & $existingCmd @argsList
     if ($LASTEXITCODE -ne 0) {
-      throw "gemini-app uninstall 执行失败（若有活跃任务可加 -Force），未删除程序文件。"
+      throw "$CliName uninstall 执行失败（若有活跃任务可加 -Force），未删除程序文件。"
     }
     Start-Sleep -Milliseconds 500
   } else {
-    Write-Warn "未找到 $existingCmd，跳过 CLI 清理步骤。"
+    Write-Warn "未在 $BinDir 找到 $CliName，跳过 CLI 清理步骤。"
   }
 
+  # 两个名字的命令入口逐个删掉并说明（它们在安装目录里，下面删安装目录时也会一并删掉）。
+  foreach ($name in @($CliName, $LegacyCliName)) {
+    $entry = Join-Path $BinDir "$name.cmd"
+    if (Test-Path $entry) {
+      Remove-Item -Path $entry -Force
+      Write-Ok "已删除命令入口：$entry"
+    }
+  }
   if (Test-Path $InstallDir) {
     Remove-Item -Path $InstallDir -Recurse -Force
     Write-Ok "已删除安装目录：$InstallDir"
   }
 
-  # 从用户 PATH 移除 BinDir
-  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+  # 从用户 PATH 移除 BinDir（指定了 -NoModifyPath 时不碰用户 PATH）
+  $userPath = if ($NoModifyPath) { $null } else { [Environment]::GetEnvironmentVariable("Path", "User") }
   if ($userPath) {
     $parts = $userPath.Split(";") | Where-Object { $_ -and ($_ -ne $BinDir) }
     $newPath = $parts -join ";"
@@ -291,7 +312,7 @@ function Invoke-Uninstall {
       Write-Ok "已从用户 PATH 移除：$BinDir"
     }
   }
-  Write-Ok "gemini-app 卸载完成（原生 Gemini App 与对话数据未受影响）。"
+  Write-Ok "$CliName 卸载完成（原生 Gemini App 与对话数据未受影响）。"
 }
 
 function Ensure-UserPath {
@@ -368,10 +389,14 @@ if exist "$($Script:NodeBin)" set "GA_NODE=$($Script:NodeBin)"
 "%GA_NODE%" "%GA_HOME%\app\bin\gemini-app.js" %*
 exit /b %ERRORLEVEL%
 "@
-  Set-Content -Path (Join-Path $BinDir "gemini-app.cmd") -Value $cmdContent -Encoding ASCII
+  # 新旧两个名字各一个命令入口，内容相同。
+  foreach ($name in @($CliName, $LegacyCliName)) {
+    Set-Content -Path (Join-Path $BinDir "$name.cmd") -Value $cmdContent -Encoding ASCII
+  }
+  $Script:InstalledCliVer = $installedVer
 
   Ensure-UserPath
-  Write-Ok "已安装 gemini-app v$installedVer 到 $InstallDir"
+  Write-Ok "已安装 $CliName v$installedVer 到 $InstallDir"
 }
 
 function Get-InstalledGeminiAppVersion {
@@ -526,7 +551,7 @@ function Invoke-NativeGeminiAppCheck([string]$WorkDir) {
   if (Test-IsInteractive) {
     Write-Host ""
     Write-Host "请选择处理方式："
-    Write-Host "  1) 保留当前更高版本 ($installedVer) 继续（默认，推荐先跑 gemini-app doctor 实测）"
+    Write-Host "  1) 保留当前更高版本 ($installedVer) 继续（默认，推荐先跑 ${CliName} doctor 实测）"
     Write-Host "  2) 卸载高版本并降级安装已验证版本 ($pinnedVer)（可能需要重新登录）"
     Write-Host "  3) 中止安装"
     $choice = Read-Host "请输入选项 [1/2/3]（默认 1）"
@@ -549,37 +574,37 @@ function Invoke-NativeGeminiAppCheck([string]$WorkDir) {
 
 function Invoke-PostInstallSetup {
   if ($NoSetup) {
-    Write-Info "已跳过 gemini-app setup（-NoSetup）。随时可运行：gemini-app setup"
+    Write-Info "已跳过 ${CliName} setup（-NoSetup）。随时可运行：${CliName} setup"
     return
   }
   if (-not (Get-InstalledGeminiAppVersion)) {
-    Write-Warn "尚未安装原生 Gemini App，跳过 setup。装好后再运行：gemini-app setup"
+    Write-Warn "尚未安装原生 Gemini App，跳过 setup。装好后再运行：${CliName} setup"
     return
   }
 
-  $cmdPath = Join-Path $BinDir "gemini-app.cmd"
+  $cmdPath = Join-Path $BinDir "$CliName.cmd"
   if (-not (Test-IsInteractive)) {
     if ($Yes) {
-      Write-Info "运行 gemini-app setup --yes..."
+      Write-Info "运行 ${CliName} setup --yes..."
       & $cmdPath setup --yes
-      if ($LASTEXITCODE -eq 0) { $Script:SetupSucceeded = $true } else { Write-Warn "gemini-app setup 未完全通过，请按提示处理后重试。" }
+      if ($LASTEXITCODE -eq 0) { $Script:SetupSucceeded = $true } else { Write-Warn "${CliName} setup 未完全通过，请按提示处理后重试。" }
     } else {
-      Write-Info "下一步：运行 gemini-app setup 完成后台托管与环境体检。"
+      Write-Info "下一步：运行 ${CliName} setup 完成后台托管与环境体检。"
     }
     return
   }
 
   Write-Host ""
-  if (Read-YesNo "是否现在运行 gemini-app setup 完成环境配置与体检？" $true) {
+  if (Read-YesNo "是否现在运行 ${CliName} setup 完成环境配置与体检？" $true) {
     & $cmdPath setup
-    if ($LASTEXITCODE -eq 0) { $Script:SetupSucceeded = $true } else { Write-Warn "gemini-app setup 未完全通过，请按提示处理后重新运行 gemini-app setup。" }
+    if ($LASTEXITCODE -eq 0) { $Script:SetupSucceeded = $true } else { Write-Warn "${CliName} setup 未完全通过，请按提示处理后重新运行 ${CliName} setup。" }
   } else {
-    Write-Info "稍后可随时运行：gemini-app setup"
+    Write-Info "稍后可随时运行：${CliName} setup"
   }
 }
 
 # 装完之后检测 Gemini App 是否已登录（与 install.sh 的 ensure_gemini_login 一致）：完整的 setup 已经成功时不再重复。
-# 未登录时，交互模式下主动执行 gemini-app login（只在登录期间弹出 Gemini App 窗口，在窗口里完成 Google 登录，登完收回后台），
+# 未登录时，交互模式下主动执行 gemini-app-cli app-login（只在登录期间弹出 Gemini App 窗口，在窗口里完成 Google 登录，登完收回后台），
 # 之后安装脚本自己再查一次，并等使用者确认登录成功才往下走；仍未登录时问要不要重新弹出（最多 3 次）。
 # 非交互模式下只提示，不阻塞无人值守的安装。
 # 拉起后台托管看一眼登录状态：交回 State（signed-in / signed-out / failed / unknown）与最后一行输出。
@@ -593,37 +618,37 @@ function Get-GeminiLoginState([string]$CmdPath) {
 function Invoke-PostInstallLoginCheck {
   if ($Script:SetupSucceeded) { return }
   if (-not (Get-InstalledGeminiAppVersion)) { return }
-  $cmdPath = Join-Path $BinDir "gemini-app.cmd"
+  $cmdPath = Join-Path $BinDir "$CliName.cmd"
   Write-Info "检查 Gemini App 登录状态..."
   $check = Get-GeminiLoginState $cmdPath
   switch ($check.State) {
     "signed-in" { Write-Ok "Gemini App 已登录"; return }
     "failed" {
       Write-Warn "无法检查 Gemini App 登录状态：$($check.Line)"
-      Write-Warn "请先运行 gemini-app setup 完成准备（如关掉自己打开的 Gemini App 窗口）。"
+      Write-Warn "请先运行 ${CliName} setup 完成准备（如关掉自己打开的 Gemini App 窗口）。"
       return
     }
     "unknown" { Write-Warn "无法确定 Gemini App 是否已登录：$($check.Line)"; return }
   }
   if (-not (Test-IsInteractive)) {
-    Write-Warn "检测到 Gemini App 尚未登录，请在桌面环境中运行 gemini-app login 完成登录。"
+    Write-Warn "检测到 Gemini App 尚未登录，请在桌面环境中运行 ${CliName} app-login 完成登录。"
     return
   }
   for ($attempt = 1; ; $attempt++) {
     Write-Warn "检测到 Gemini App 尚未登录，即将弹出 Gemini App 窗口引导登录（在窗口里完成 Google 登录，登完窗口自动收回）..."
-    & $cmdPath login
-    # 不只相信 login 的结果：自己再查一次。
+    & $cmdPath app-login
+    # 不只相信 app-login 的结果：自己再查一次。
     if ((Get-GeminiLoginState $cmdPath).State -eq "signed-in") {
       if (Read-YesNo "Gemini App 显示已登录。请确认你已在弹出的 Gemini App 窗口里登录成功" $true) {
         Write-Ok "Gemini App 登录完成"
       } else {
-        Write-Warn "Gemini App 检测为已登录；如果登的不是你要的账号，运行 gemini-app login --switch 换账号。"
+        Write-Warn "Gemini App 检测为已登录；如果登的不是你要的账号，运行 ${CliName} app-login --switch 换账号。"
       }
       return
     }
     Write-Warn "Gemini App 仍未登录。"
     if ($attempt -ge 3 -or -not (Read-YesNo "重新弹出登录窗口？" $true)) {
-      Write-Warn "登录未完成，稍后可运行 gemini-app login 重试。"
+      Write-Warn "登录未完成，稍后可运行 ${CliName} app-login 重试。"
       return
     }
   }
@@ -632,7 +657,7 @@ function Invoke-PostInstallLoginCheck {
 # ---- 主流程 ----
 
 Write-Host ""
-Write-Host "  gemini-app Installer (Windows)" -ForegroundColor White
+Write-Host "  ${CliName} Installer (Windows)" -ForegroundColor White
 Write-Host "  把本机已登录的 Gemini 桌面应用包装成命令行工具" -ForegroundColor DarkGray
 Write-Host ""
 
@@ -646,9 +671,9 @@ if ($Uninstall) {
 if (-not $Archive -and -not $Version -and (Test-Path $InstallDir) -and (Test-IsInteractive)) {
   $verFile = Join-Path $InstallDir "VERSION"
   $curVer = if (Test-Path $verFile) { (Get-Content -Path $verFile -Raw).Trim() } else { "unknown" }
-  Write-Info "检测到已安装 gemini-app (v$curVer) 于 $InstallDir"
+  Write-Info "检测到已安装 ${CliName} (v$curVer) 于 $InstallDir"
   Write-Host "  1) 升级 / 重新安装（默认）"
-  Write-Host "  2) 卸载 gemini-app"
+  Write-Host "  2) 卸载 ${CliName}"
   Write-Host "  3) 退出"
   $menu = Read-Host "请选择操作 [1/2/3]（默认 1）"
   if ($menu.Trim() -eq "2") {
@@ -711,7 +736,7 @@ try {
   Invoke-PostInstallLoginCheck
 
   Write-Host ""
-  Write-Host "安装完成！运行 gemini-app --version 验证，或直接输入 gemini-app 开始使用。" -ForegroundColor Green
+  Write-Host "安装完成：$CliName v$($Script:InstalledCliVer)。直接输入 $CliName 开始使用（旧名字 $LegacyCliName 仍然可用）。" -ForegroundColor Green
 } finally {
   if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir -ErrorAction SilentlyContinue }
 }
